@@ -1,0 +1,477 @@
+---
+title: "Homework - PCA, Linear Regression"
+author: "Jean Alvarez"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+    number-sections: true
+    theme: cosmo
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Part 1: Principal Component Analysis (PCA)
+
+## Lab Replication: Country Risk Data
+
+### Load Libraries and Data
+
+```{r}
+library(tidyverse)
+library(GGally)
+library(janitor)
+library(h2o)
+```
+
+```{r}
+country_risk <- read_csv("ml_data/Country Risk 2019 Data (1).csv") |>
+  janitor::clean_names()
+
+country_risk |>
+  head()
+```
+
+### Variable Correlations
+
+```{r}
+ggpairs(
+  country_risk |>
+    select(-country, -abbrev)
+)
+```
+
+### Initiate H2O
+
+```{r}
+#| output: false
+h2o.init()
+h2o.no_progress()
+```
+
+### Build PCA Model
+
+```{r}
+# Convert data to H2O frame
+country_risk_h2o <- as.h2o(country_risk)
+
+# Build PCA model
+pca_h2o <- h2o.prcomp(
+  training_frame = country_risk_h2o,
+  x = c("corruption", "peace", "legal", "gdp_growth"),
+  k = 4,
+  transform = "STANDARDIZE"
+)
+```
+
+### Calculate Principal Components
+
+```{r}
+h2o.predict(pca_h2o, country_risk_h2o)
+```
+
+### Variance Explained
+
+```{r}
+pca_h2o
+```
+
+### Factor Loadings
+
+```{r}
+V <- as.matrix(pca_h2o@model$eigenvectors)
+sqrt_Lambda <- diag(pca_h2o@model$importance[1, ])
+
+L <- V %*% sqrt_Lambda
+L
+```
+
+
+## PCA on `mtcars` Data
+
+### Browse the Data
+
+```{r}
+mtcars_tbl <- mtcars |> as_tibble(rownames = "car_name")
+
+mtcars_tbl |> head(10)
+```
+
+```{r}
+# Dimensions of the dataset
+dim(mtcars)
+```
+
+The `mtcars` dataset contains `r nrow(mtcars)` observations and `r ncol(mtcars)` numeric variables.
+
+### Variable Correlations
+
+```{r}
+ggpairs(
+  mtcars_tbl |> select(-car_name)
+)
+```
+
+### Build PCA Model on `mtcars`
+
+We perform PCA on all 11 numeric variables in `mtcars`, requesting all principal components to examine the full variance explained.
+
+```{r}
+mtcars_h2o <- as.h2o(mtcars)
+
+pca_mtcars <- h2o.prcomp(
+  training_frame = mtcars_h2o,
+  x = colnames(mtcars),
+  k = ncol(mtcars),
+  transform = "STANDARDIZE"
+)
+```
+
+### Variance Explained by Each Principal Component
+
+```{r}
+pca_mtcars
+```
+
+```{r}
+# Extract importance (std dev, proportion, cumulative)
+importance <- pca_mtcars@model$importance
+importance_df <- as.data.frame(importance) |>
+  t() |>
+  as.data.frame() |>
+  rownames_to_column("PC") |>
+  as_tibble()
+
+colnames(importance_df) <- c("PC", "Std_Dev", "Proportion_Variance", "Cumulative_Variance")
+
+importance_df
+```
+
+```{r}
+# Visualize variance explained
+importance_df |>
+  mutate(PC = factor(PC, levels = PC)) |>
+  ggplot(aes(x = PC, y = Proportion_Variance)) +
+  geom_col(fill = "steelblue") +
+  geom_line(aes(y = Cumulative_Variance, group = 1), color = "red", linewidth = 1) +
+  geom_point(aes(y = Cumulative_Variance), color = "red", size = 2) +
+  geom_hline(yintercept = 0.95, linetype = "dashed", color = "darkgreen") +
+  annotate("text", x = 9, y = 0.96, label = "95% threshold", color = "darkgreen") +
+  scale_y_continuous(labels = scales::percent_format()) +
+  labs(
+    title = "Variance Explained by Principal Components (mtcars)",
+    x = "Principal Component",
+    y = "Variance"
+  ) +
+  theme_bw()
+```
+
+### Reduce Dimensions to 2 Using PCA
+
+```{r}
+pca_mtcars_2 <- h2o.prcomp(
+  training_frame = mtcars_h2o,
+  x = colnames(mtcars),
+  k = 2,
+  transform = "STANDARDIZE"
+)
+```
+
+### Principal Component Dataframe with 2 Columns
+
+```{r}
+pc_scores <- h2o.predict(pca_mtcars_2, mtcars_h2o) |>
+  as.data.frame() |>
+  as_tibble()
+
+# Attach car names for labeling
+pc_scores <- pc_scores |>
+  mutate(car_name = rownames(mtcars))
+
+pc_scores
+```
+
+```{r}
+# Visualize the 2-PC space
+pc_scores |>
+  ggplot(aes(x = PC1, y = PC2, label = car_name)) +
+  geom_point(color = "steelblue", size = 2) +
+  geom_text(size = 2.5, hjust = -0.1, vjust = -0.3) +
+  labs(
+    title = "mtcars Projected onto 2 Principal Components",
+    x = "PC1",
+    y = "PC2"
+  ) +
+  theme_bw()
+```
+
+### Answer: How Many Variables to Explain at Least 95% of Variance?
+
+```{r}
+n_pcs_95 <- importance_df |>
+  filter(Cumulative_Variance >= 0.95) |>
+  slice(1) |>
+  pull(PC)
+
+cat("To explain at least 95% of the variance, we need", n_pcs_95, "\n")
+cat("That corresponds to the first",
+    which(importance_df$PC == n_pcs_95),
+    "principal components.\n")
+```
+
+
+# Part 2: Linear Regression — ARX with CAPM / FF3
+
+## Stock Selection
+
+For this homework, I choose **Microsoft (MSFT)** with a time window from 2012-01-01 to 2023-01-01 (11 years).
+
+## Load Libraries
+
+```{r}
+library(tidyverse)
+library(tidyquant)
+library(curl)
+library(rsample)
+library(yardstick)
+library(h2o)
+```
+
+## Prep Data
+
+### Download Stock Data
+
+```{r}
+msft_prices <- tq_get("MSFT", from = "2012-01-01", to = "2023-01-01")
+
+msft_monthly <- msft_prices |>
+  mutate(ret_d = adjusted / lag(adjusted) - 1) |>
+  mutate(date = floor_date(date, "month")) |>
+  group_by(symbol, date) |>
+  summarise(ret_m = prod(1 + ret_d, na.rm = TRUE) - 1, .groups = "drop")
+
+msft_monthly |> head()
+```
+
+### Download Fama-French 3-Factor Data
+
+```{r}
+url <- "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_Factors_CSV.zip"
+temp_address <- tempfile(fileext = ".zip")
+multi_download(url, temp_address)
+```
+
+### Read & Clean FF Data
+
+```{r}
+ff_factors <- read_csv(temp_address, skip = 3) |>
+  janitor::clean_names() |>
+  drop_na() |>
+  mutate(
+    date = ymd(paste0(x1, "01")),
+    mkt_rf = as.numeric(mkt_rf) / 100,
+    smb = as.numeric(smb) / 100,
+    hml = as.numeric(hml) / 100,
+    rf = as.numeric(rf) / 100,
+    x1 = NULL
+  )
+
+ff_factors |> head()
+```
+
+### Merge Data
+
+```{r}
+msft_monthly <- msft_monthly |>
+  left_join(ff_factors, by = join_by(date)) |>
+  arrange(date)
+
+msft_monthly |> head()
+```
+
+### Generate Lagged Values
+
+```{r}
+msft_monthly <- msft_monthly |>
+  mutate(
+    ret_m_lag1 = lag(ret_m, 1),
+    ret_m_lag2 = lag(ret_m, 2),
+    ret_m_lag3 = lag(ret_m, 3),
+    mkt_rf_lag2 = lag(mkt_rf, 2),
+    mkt_rf_lag3 = lag(mkt_rf, 3),
+    smb_lag2 = lag(smb, 2),
+    smb_lag3 = lag(smb, 3),
+    hml_lag2 = lag(hml, 2),
+    hml_lag3 = lag(hml, 3)
+  ) |>
+  drop_na()
+
+msft_monthly |> head()
+```
+
+### Layout of Predictors
+
+```{r}
+X <- msft_monthly |>
+  select(contains("lag")) |>
+  colnames()
+
+print(X)
+```
+
+## Temporal Train / Valid / Test Split
+
+```{r}
+#| output: false
+h2o.init()
+h2o.no_progress()
+```
+
+```{r}
+# Ensure data is sorted
+msft_monthly <- msft_monthly |> arrange(date)
+
+cutoff_valid <- max(msft_monthly$date) - years(2)
+cutoff_test  <- max(msft_monthly$date) - years(1)
+
+train_set <- msft_monthly |>
+  filter(date < cutoff_valid) |>
+  as.h2o()
+
+valid_set <- msft_monthly |>
+  filter(date >= cutoff_valid & date < cutoff_test) |>
+  as.h2o()
+
+test_set <- msft_monthly |>
+  filter(date >= cutoff_test) |>
+  as.h2o()
+```
+
+## ML Modeling with GLM (ARX)
+
+```{r}
+ar3x_model <- h2o.glm(
+  model_id = "msft_ar3x_model",
+  x = X,
+  y = "ret_m",
+  training_frame = train_set,
+  validation_frame = valid_set,
+  nfold = 0,
+  family = "gaussian",
+  standardize = TRUE
+)
+```
+
+## Model Performance
+
+### Training Performance
+
+```{r}
+h2o.performance(ar3x_model)
+```
+
+### Validation Performance (Near Future)
+
+```{r}
+h2o.performance(ar3x_model, valid = TRUE)
+```
+
+### Test Performance (Far Future)
+
+```{r}
+h2o.performance(ar3x_model, newdata = test_set)
+```
+
+## Model Predictions
+
+```{r}
+train_set[["predicted"]] <- h2o.predict(ar3x_model, train_set)
+valid_set[["predicted"]] <- h2o.predict(ar3x_model, valid_set)
+test_set[["predicted"]]  <- h2o.predict(ar3x_model, test_set)
+```
+
+```{r}
+# Bring back to R
+train_set_r <- as.data.frame(train_set) |> as_tibble()
+valid_set_r <- as.data.frame(valid_set) |> as_tibble()
+test_set_r  <- as.data.frame(test_set)  |> as_tibble()
+```
+
+## Visualize Predictions
+
+### Validation Set (Near Future)
+
+```{r}
+valid_set_r |>
+  ggplot(aes(x = predicted, y = ret_m)) +
+  geom_point(color = "steelblue", size = 2) +
+  geom_abline(slope = 1, intercept = 0, color = "red", linetype = "dotted") +
+  labs(
+    title = "MSFT: Predicted vs Actual Returns — Validation Set",
+    x = "Predicted Return",
+    y = "Actual Return"
+  ) +
+  theme_bw()
+```
+
+### Test Set (Far Future)
+
+```{r}
+test_set_r |>
+  ggplot(aes(x = predicted, y = ret_m)) +
+  geom_point(color = "steelblue", size = 2) +
+  geom_abline(slope = 1, intercept = 0, color = "red", linetype = "dotted") +
+  labs(
+    title = "MSFT: Predicted vs Actual Returns — Test Set",
+    x = "Predicted Return",
+    y = "Actual Return"
+  ) +
+  theme_bw()
+```
+
+## Model Evaluation
+
+```{r}
+my_metrics <- metric_set(mae, rmse, rsq, rsq_trad)
+```
+
+### Training Accuracy
+
+```{r}
+my_metrics(train_set_r, truth = ret_m, estimate = predicted)
+```
+
+### Validation Accuracy (Near Future)
+
+```{r}
+my_metrics(valid_set_r, truth = ret_m, estimate = predicted)
+```
+
+### Test Accuracy (Far Future)
+
+```{r}
+my_metrics(test_set_r, truth = ret_m, estimate = predicted)
+```
+
+## Save / Load the Model
+
+```{r}
+h2o.saveModel(
+  ar3x_model,
+  path = "msft_ar3x_model",
+  force = TRUE
+)
+```
+
+```{r}
+loaded_model <- h2o.loadModel("msft_ar3x_model/msft_ar3x_model")
+```
+
+```{r}
+#| output: false
+# Shutdown H2O when done
+h2o.shutdown(prompt = FALSE)
+```
